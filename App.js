@@ -3,7 +3,6 @@ import {
   Alert,
   Linking,
   Pressable,
-  Platform,
   ScrollView,
   Share,
   StatusBar,
@@ -16,21 +15,9 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import * as Location from 'expo-location';
-import * as Notifications from 'expo-notifications';
 import { STRINGS } from './src/i18n';
 import { DEMO_CITY, DEMO_LANDMARKS, INTERESTS, OPPORTUNITIES, haversineDistanceKm, rankOpportunities } from './src/data/opportunities';
-import { CAREER_OPTIONS, CAREER_TIPS, CAREER_PROS_CONS } from './src/data/careers';
 import { MapCanvas } from './src/MapCanvas';
-
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-    shouldShowBanner: true,
-    shouldShowList: true,
-  }),
-});
 
 const C = {
   canvas: '#F5F6FB', white: '#FFFFFF', ink: '#1D1C29', muted: '#77788A',
@@ -39,13 +26,8 @@ const C = {
 };
 const STORAGE = {
   language: 'bagdar.language', interests: 'bagdar.interests', saved: 'bagdar.saved',
-  bookings: 'bagdar.bookings', employer: 'bagdar.employer', added: 'bagdar.added', careerPlan: 'bagdar.careerPlan',
+  bookings: 'bagdar.bookings', employer: 'bagdar.employer', added: 'bagdar.added',
 };
-const REMINDER_CHANNEL = 'career-reminders';
-function readStoredJson(value, fallback) {
-  if (value == null) return fallback;
-  try { return JSON.parse(value); } catch { return fallback; }
-}
 const KIND_ICON = { tour: 'walk-outline', workday: 'briefcase-outline', task: 'construct-outline', volunteer: 'heart-outline' };
 const KIND_T = { tour: 'tour', workday: 'workday', task: 'task', volunteer: 'volunteer' };
 const THEME = 'Бағдар';
@@ -135,8 +117,7 @@ function SectionTitle({ title, action, onAction }) {
 }
 
 function BottomNav({ screen, onChange, language }) {
-  const activeLanguage = language === 'kk' ? 'kk' : 'ru';
-  const t = STRINGS[activeLanguage] || STRINGS.ru;
+  const t = STRINGS[language];
   const items = [
     ['home', 'home-outline', t.home], ['list', 'albums-outline', t.opportunities],
     ['map', 'map-outline', t.map], ['saved', 'bookmark-outline', t.saved], ['profile', 'person-outline', t.profile],
@@ -218,9 +199,6 @@ export default function App() {
   const [employerAccount, setEmployerAccount] = useState(null);
   const [verifiedDraft, setVerifiedDraft] = useState(null);
   const [savedNote, setSavedNote] = useState(false);
-  const [careerPlan, setCareerPlan] = useState({ career: 'medicine', destination: '' });
-  const activeLanguage = language === 'kk' ? 'kk' : 'ru';
-  const t = STRINGS[activeLanguage] || STRINGS.ru;
 
   useEffect(() => {
     let alive = true;
@@ -228,36 +206,18 @@ export default function App() {
       .then((pairs) => {
         if (!alive) return;
         const values = Object.fromEntries(pairs);
-        const storedLanguage = readStoredJson(values.language, 'ru');
-        if (storedLanguage === 'ru' || storedLanguage === 'kk') setLanguage(storedLanguage);
-        const storedInterests = readStoredJson(values.interests, null);
-        const storedSaved = readStoredJson(values.saved, null);
-        const storedBookings = readStoredJson(values.bookings, null);
-        const storedEmployer = readStoredJson(values.employer, null);
-        const storedAdded = readStoredJson(values.added, null);
-        const storedCareerPlan = readStoredJson(values.careerPlan, null);
-        if (Array.isArray(storedInterests)) setInterests(storedInterests);
-        if (Array.isArray(storedSaved)) setSaved(storedSaved);
-        if (Array.isArray(storedBookings)) setBookings(storedBookings);
-        if (storedEmployer && typeof storedEmployer === 'object') setEmployerAccount(storedEmployer);
-        if (Array.isArray(storedAdded)) setOpportunities([...OPPORTUNITIES, ...storedAdded]);
-        if (storedCareerPlan && typeof storedCareerPlan === 'object') setCareerPlan((previous) => ({ ...previous, ...storedCareerPlan }));
+        if (values.language) setLanguage(values.language);
+        if (values.interests) setInterests(JSON.parse(values.interests));
+        if (values.saved) setSaved(JSON.parse(values.saved));
+        if (values.bookings) setBookings(JSON.parse(values.bookings));
+        if (values.employer) setEmployerAccount(JSON.parse(values.employer));
+        if (values.added) setOpportunities([...OPPORTUNITIES, ...JSON.parse(values.added)]);
       })
       .catch(() => {});
     return () => { alive = false; };
   }, []);
 
-  useEffect(() => {
-    if (Platform.OS === 'android') {
-      Notifications.setNotificationChannelAsync(REMINDER_CHANNEL, {
-        name: activeLanguage === 'kk' ? 'Экскурсия еске салғыштары' : 'Напоминания об экскурсиях',
-        importance: Notifications.AndroidImportance.DEFAULT,
-        vibrationPattern: [0, 200, 120, 200],
-        lightColor: C.purple,
-      }).catch(() => {});
-    }
-  }, [activeLanguage]);
-
+  const t = STRINGS[language];
   const recommended = useMemo(() => rankOpportunities(opportunities, interests), [opportunities, interests]);
   const filtered = useMemo(() => opportunities.filter((item) => {
     const q = query.toLocaleLowerCase();
@@ -270,49 +230,7 @@ export default function App() {
     try { await AsyncStorage.setItem(storageKey, JSON.stringify(value)); } catch { /* App remains usable when local storage is unavailable. */ }
   }
 
-  function updateCareerPlan(patch) {
-    const next = { ...careerPlan, ...patch };
-    setCareerPlan(next);
-    persist(STORAGE.careerPlan, next);
-  }
-
-  async function scheduleReminder(itemId) {
-    const item = findItem(itemId);
-    if (!item) return;
-    try {
-      let permission = await Notifications.getPermissionsAsync();
-      if (permission.status !== 'granted') permission = await Notifications.requestPermissionsAsync();
-      if (permission.status !== 'granted') {
-        Alert.alert(t.remindMe, t.reminderPermissionDenied);
-        return;
-      }
-      const eventTime = new Date(item.date).getTime();
-      if (!Number.isFinite(eventTime) || eventTime <= Date.now()) {
-        Alert.alert(t.remindMe, t.reminderDatePast);
-        return;
-      }
-      const dayBefore = eventTime - 24 * 60 * 60 * 1000;
-      const triggerDate = new Date(dayBefore > Date.now() ? dayBefore : eventTime);
-      await Notifications.scheduleNotificationAsync({
-        content: {
-          title: t.remindMe,
-          body: `${item.title[activeLanguage] || item.title.ru} · ${formatDate(item.date, activeLanguage)}`,
-          data: { itemId: item.id },
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: triggerDate,
-          channelId: REMINDER_CHANNEL,
-        },
-      });
-      Alert.alert(t.reminderScheduled, t.reminderScheduledText);
-    } catch {
-      Alert.alert(t.remindMe, t.reminderPermissionDenied);
-    }
-  }
-
   function switchScreen(next) {
-    if (next === 'calculator') setBackScreen(screen);
     setScreen(next);
     setQuery('');
   }
@@ -340,9 +258,8 @@ export default function App() {
   }
 
   const sharedProps = {
-      language: activeLanguage, t, width, interests, toggleInterest, opportunities, filtered, recommended,
+    language, t, width, interests, toggleInterest, opportunities, filtered, recommended,
     saved, bookings, findItem, openItem, switchScreen, mapFilter, setMapFilter,
-    careerPlan, updateCareerPlan,
   };
 
   return (
@@ -353,10 +270,10 @@ export default function App() {
       {screen === 'map' && <MapScreen {...sharedProps} onDetail={(item) => openItem(item, 'map')} />}
       {screen === 'route' && <MapScreen {...sharedProps} onDetail={(item) => openItem(item, 'route')} onBack={() => setScreen('detail')} compact />}
       {screen === 'saved' && <SavedScreen {...sharedProps} onDetail={(item) => openItem(item, 'saved')} />}
-      {screen === 'profile' && <ProfileScreen {...sharedProps} language={activeLanguage} onLanguage={(value) => { if (value !== 'ru' && value !== 'kk') return; setLanguage(value); persist(STORAGE.language, value); }} savedNote={savedNote} onSave={() => { setSavedNote(true); Alert.alert(t.optionalProfile, t.noAccount); }} />}
+      {screen === 'profile' && <ProfileScreen {...sharedProps} language={language} onLanguage={(value) => { setLanguage(value); persist(STORAGE.language, value); }} savedNote={savedNote} onSave={() => { setSavedNote(true); Alert.alert(t.optionalProfile, t.noAccount); }} />}
       {screen === 'assistant' && <AssistantScreen {...sharedProps} />}
-      {screen === 'calculator' && <CalculatorScreen {...sharedProps} onBack={() => switchScreen(backScreen)} />}
-      {screen === 'detail' && <DetailScreen {...sharedProps} item={findItem(selected)} onBack={() => setScreen(backScreen)} onRoute={() => setScreen('route')} onBook={() => setScreen('safety')} onRemind={() => scheduleReminder(selected)} saved={saved.includes(selected)} onSave={() => toggleSaved(selected)} />}
+      {screen === 'calculator' && <CalculatorScreen {...sharedProps} />}
+      {screen === 'detail' && <DetailScreen {...sharedProps} item={findItem(selected)} onBack={() => setScreen(backScreen)} onRoute={() => setScreen('route')} onBook={() => setScreen('safety')} saved={saved.includes(selected)} onSave={() => toggleSaved(selected)} />}
       {screen === 'safety' && <SafetyScreen {...sharedProps} item={findItem(selected)} onBack={() => setScreen('detail')} onConfirm={() => {
         const itemId = selected;
         const next = bookings.includes(itemId) ? bookings : [...bookings, itemId];
@@ -366,7 +283,7 @@ export default function App() {
       {screen === 'employer' && <EmployerScreen {...sharedProps} account={employerAccount} setAccount={(value) => { setEmployerAccount(value); persist(STORAGE.employer, value); }} draft={verifiedDraft} setDraft={setVerifiedDraft} setOpportunities={(next) => {
         setOpportunities(next); persist(STORAGE.added, next.filter((item) => !OPPORTUNITIES.some((original) => original.id === item.id)));
       }} />}
-      {['home', 'list', 'map', 'saved', 'profile'].includes(screen) ? <BottomNav screen={screen} onChange={switchScreen} language={activeLanguage} /> : null}
+      {['home', 'list', 'map', 'saved', 'profile'].includes(screen) ? <BottomNav screen={screen} onChange={switchScreen} language={language} /> : null}
     </SafeAreaView>
   );
 }
@@ -377,7 +294,7 @@ function Home({ t, language, width, recommended, findItem, openItem, switchScree
     <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       <View style={styles.homeHeader}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.kicker}>{THEME.toUpperCase()} <Text style={{ color: C.purple }}>·</Text> {(language === 'kk' ? DEMO_CITY.nameKk : DEMO_CITY.name).toUpperCase()}</Text>
+          <Text style={styles.kicker}>{THEME.toUpperCase()} <Text style={{ color: C.purple }}>·</Text> {DEMO_CITY.name.toUpperCase()}</Text>
           <Text style={styles.greeting}>{t.greeting}</Text>
           <Text style={styles.subheading}>{t.subtitle}</Text>
         </View>
@@ -437,7 +354,7 @@ function ListScreen({ t, language, filtered, query, setQuery, filter, setFilter,
   return (
     <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       <View style={styles.screenHeading}>
-        <View><Text style={styles.kicker}>{(language === 'kk' ? DEMO_CITY.nameKk : DEMO_CITY.name).toUpperCase()} · DEMO</Text><Text style={styles.screenTitle}>{t.opportunities}</Text></View>
+        <View><Text style={styles.kicker}>{DEMO_CITY.name.toUpperCase()} · DEMO</Text><Text style={styles.screenTitle}>{t.opportunities}</Text></View>
         <Badge color={C.amber} bg="#FFF4DF">{t.demo}</Badge>
       </View>
       <View style={styles.inputSearch}>
@@ -464,43 +381,21 @@ function ListScreen({ t, language, filtered, query, setQuery, filter, setFilter,
   );
 }
 
-function MapScreen({ t, language, opportunities, filtered = opportunities, openItem, onDetail, compact = false, onBack, mapFilter, setMapFilter }) {
+function MapScreen({ t, language, opportunities, openItem, onDetail, compact = false, onBack, mapFilter, setMapFilter }) {
   const [originId, setOriginId] = useState(DEMO_LANDMARKS[0].id);
-  const [userLocation, setUserLocation] = useState(null);
-  const [locationLoading, setLocationLoading] = useState(false);
   const [mode, setMode] = useState('foot');
   const [route, setRoute] = useState(null);
   const [loading, setLoading] = useState(false);
   const [mapReady, setMapReady] = useState(false);
   const [selectedId, setSelectedId] = useState(filtered[0]?.id || opportunities[0]?.id);
   const item = opportunities.find((value) => value.id === selectedId) || filtered[0] || opportunities[0];
-  const landmarkOrigin = DEMO_LANDMARKS.find((value) => value.id === originId) || DEMO_LANDMARKS[0];
-  const origin = originId === 'my-location' && userLocation ? { id: 'my-location', coordinates: userLocation } : landmarkOrigin;
+  const origin = DEMO_LANDMARKS.find((value) => value.id === originId) || DEMO_LANDMARKS[0];
   const formats = Object.keys(KIND_T);
   const mapItems = mapFilter === 'all' ? opportunities : opportunities.filter((candidate) => candidate.format === mapFilter);
 
   useEffect(() => {
     if (item && !selectedId) setSelectedId(item.id);
   }, [item, selectedId]);
-
-  async function selectMyLocation() {
-    setLocationLoading(true);
-    try {
-      const permission = await Location.requestForegroundPermissionsAsync();
-      if (permission.status !== 'granted') {
-        Alert.alert(t.locationPermissionTitle, t.locationPermissionDenied);
-        return;
-      }
-      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      setUserLocation([position.coords.latitude, position.coords.longitude]);
-      setOriginId('my-location');
-      setRoute(null);
-    } catch {
-      Alert.alert(t.locationPermissionTitle, t.locationUnavailable);
-    } finally {
-      setLocationLoading(false);
-    }
-  }
 
   async function buildRoute() {
     if (!item) return;
@@ -567,7 +462,7 @@ function MapScreen({ t, language, opportunities, filtered = opportunities, openI
     <ScrollView contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
       {compact ? <TopBar title={t.route} onBack={onBack} /> : null}
       <View style={styles.screenHeading}>
-        <View><Text style={styles.kicker}>{(language === 'kk' ? DEMO_CITY.nameKk : DEMO_CITY.name).toUpperCase()} · DEMO</Text><Text style={styles.screenTitle}>{t.map}</Text></View>
+        <View><Text style={styles.kicker}>{DEMO_CITY.name.toUpperCase()} · DEMO</Text><Text style={styles.screenTitle}>{t.map}</Text></View>
         <Badge color={C.amber} bg="#FFF4DF">OSM</Badge>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: 12 }}>
@@ -580,16 +475,14 @@ function MapScreen({ t, language, opportunities, filtered = opportunities, openI
           }} />
         ))}
       </ScrollView>
-      <MapCanvas opportunities={mapItems} selectedId={selectedId} route={route} originCoordinates={originId === 'my-location' ? userLocation : null} originLabel={t.myLocation} onSelect={setSelectedId} onReady={() => setMapReady(true)} language={language} />
+      <MapCanvas opportunities={mapItems} selectedId={selectedId} route={route} onSelect={setSelectedId} onReady={() => setMapReady(true)} language={language} />
       <View style={styles.mapAttribution}><Ionicons name="navigate-circle-outline" size={16} color={C.purple} /><Text style={styles.mapAttributionText}>© OpenStreetMap contributors · {mapReady ? (language === 'kk' ? 'карта дайын' : 'карта загружена') : (language === 'kk' ? 'интернет керек' : 'нужен интернет')}</Text></View>
 
       <View style={styles.mapPanel}>
         <Text style={styles.panelEyebrow}>{t.chooseOrigin}</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginTop: 9 }}>
-          <Chip title={locationLoading ? t.locationLoading : t.myLocation} selected={originId === 'my-location'} onPress={selectMyLocation} />
           {DEMO_LANDMARKS.map((landmark) => <Chip key={landmark.id} title={landmark[language]} selected={originId === landmark.id} onPress={() => { setOriginId(landmark.id); setRoute(null); }} />)}
         </ScrollView>
-        <Text style={styles.helperText}>{t.locationPrivacy}</Text>
         <Text style={[styles.panelEyebrow, { marginTop: 17 }]}>{t.transport}</Text>
         <View style={styles.transportRow}>
           {[
@@ -663,113 +556,33 @@ function ProfileScreen({ t, language, interests, toggleInterest, onLanguage, swi
   );
 }
 
-function AssistantScreen({ t, language, recommended, openItem, switchScreen, careerPlan, updateCareerPlan }) {
-  const career = CAREER_OPTIONS.find((item) => item.id === careerPlan.career) || CAREER_OPTIONS[0];
-  const careerMatches = recommended.filter((item) => career.tags.some((tag) => item.tags.includes(tag)));
-  const matches = careerMatches.slice(0, 3);
-  const prosCons = CAREER_PROS_CONS[language] || CAREER_PROS_CONS.ru;
-  const destination = (careerPlan.destination || '').trim();
-  const recommendation = destination
-    ? t.careerRecommendationReady
-      .replace('{career}', career[language] || career.ru)
-      .replace('{destination}', destination)
-      .replace('{count}', String(careerMatches.length))
-    : t.careerRecommendationMissing;
-  const currencyLocale = language === 'kk' ? 'kk-KZ' : 'ru-RU';
+function AssistantScreen({ t, language, interests, toggleInterest, recommended, openItem, switchScreen }) {
+  const matches = recommended.filter((item) => item.matchScore > 0).slice(0, 3);
   return (
     <ScrollView contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
       <TopBar title={t.assistant} onBack={() => switchScreen('home')} />
       <View style={styles.assistantHero}><RoundIcon name="sparkles" color={C.white} background={C.purple} size={51} iconSize={23} /><Text style={[styles.bodyCopy, { flex: 1, marginLeft: 12, color: C.ink }]}>{t.assistantIntro}</Text></View>
-      <SectionTitle title={t.fieldProfession} />
-      <View style={styles.chipWrap}>{CAREER_OPTIONS.map((item) => <Chip key={item.id} title={item[language] || item.ru} selected={career.id === item.id} onPress={() => updateCareerPlan({ career: item.id })} />)}</View>
-      <Field label={t.studyDestination} value={careerPlan.destination} onChangeText={(destination) => updateCareerPlan({ destination })} placeholder={t.studyDestinationPlaceholder} />
-      <View style={styles.panel}>
-        <Text style={styles.sectionTitle}>{t.careerRecommendationTitle}</Text>
-        <Text style={[styles.bodyCopy, { marginTop: 8 }]}>{recommendation}</Text>
-        <Text style={[styles.fieldLabel, { marginTop: 14 }]}>{t.careerTip}</Text>
-        <Text style={styles.bodyCopy}>{(CAREER_TIPS[career.id] || CAREER_TIPS.medicine)[language] || CAREER_TIPS[career.id].ru}</Text>
-      </View>
-      <View style={styles.panel}>
-        <Text style={styles.sectionTitle}>{t.stayOption}</Text>
-        <Text style={[styles.fieldLabel, { marginTop: 12 }]}>{t.stayPros}</Text>
-        {prosCons.stayPros.map((item) => <Text key={item} style={styles.helperText}>• {item}</Text>)}
-        <Text style={[styles.fieldLabel, { marginTop: 12 }]}>{t.stayCons}</Text>
-        {prosCons.stayCons.map((item) => <Text key={item} style={styles.helperText}>• {item}</Text>)}
-      </View>
-      <View style={styles.panel}>
-        <Text style={styles.sectionTitle}>{t.moveOption}</Text>
-        <Text style={[styles.fieldLabel, { marginTop: 12 }]}>{t.movePros}</Text>
-        {prosCons.movePros.map((item) => <Text key={item} style={styles.helperText}>• {item}</Text>)}
-        <Text style={[styles.fieldLabel, { marginTop: 12 }]}>{t.moveCons}</Text>
-        {prosCons.moveCons.map((item) => <Text key={item} style={styles.helperText}>• {item}</Text>)}
-      </View>
-      <SectionTitle title={`${t.careerMatches} · ${career[language] || career.ru}`} />
-      {matches.length ? <View style={styles.listSurface}>{matches.map((item, index) => <View key={item.id}><DemoCard item={item} language={language} onPress={() => openItem(item, 'assistant')} />{index < matches.length - 1 ? <View style={styles.rowDivider} /> : null}</View>)}</View> : <Text style={styles.helperText}>{t.careerNoMatches}</Text>}
-      <Action title={t.openCalculator} icon="calculator-outline" secondary onPress={() => switchScreen('calculator')} style={{ marginTop: 16 }} />
-      <View style={[styles.noteStrip, { marginTop: 14 }]}><Ionicons name="information-circle-outline" size={19} color={C.purple} /><Text style={styles.noteText}>{t.neutralDecision}</Text></View>
+      <SectionTitle title={t.myInterests} />
+      <View style={styles.chipWrap}>{INTERESTS.map((item) => <Chip key={item.id} title={item[language]} selected={interests.includes(item.id)} onPress={() => toggleInterest(item.id)} />)}</View>
+      <SectionTitle title={language === 'kk' ? 'Ұсыныстар' : 'Варианты'} />
+      {matches.length ? <View style={styles.listSurface}>{matches.map((item, index) => <View key={item.id}><DemoCard item={item} language={language} onPress={() => openItem(item, 'assistant')} />{index < matches.length - 1 ? <View style={styles.rowDivider} /> : null}</View>)}</View> : <EmptyState text={language === 'kk' ? 'Қызығушылықты таңдасаң, ұқсас демо ұсыныстар көрінеді.' : 'Выбери интересы — покажу похожие демо-предложения.'} />}
     </ScrollView>
   );
 }
 
-function CalculatorScreen({ t, language, switchScreen, onBack, careerPlan, updateCareerPlan }) {
-  const [values, setValues] = useState({ homeIncome: '', homeRent: '', homeOther: '', homeTuition: '', homeGrant: '', homeMove: '', awayIncome: '', awayRent: '', awayOther: '', awayTuition: '', awayGrant: '', awayMove: '' });
-  const [currency, setCurrency] = useState('KZT');
-  const [calculatorLoaded, setCalculatorLoaded] = useState(false);
-  useEffect(() => {
-    let active = true;
-    AsyncStorage.getItem('bagdar.calculator').then((stored) => {
-      if (!active || !stored) return;
-      const data = readStoredJson(stored, null);
-      if (data && typeof data === 'object') {
-        if (data.values && typeof data.values === 'object') setValues((previous) => ({ ...previous, ...data.values }));
-        if (typeof data.currency === 'string') setCurrency(data.currency);
-      }
-    }).catch(() => {}).finally(() => { if (active) setCalculatorLoaded(true); });
-    return () => { active = false; };
-  }, []);
-  useEffect(() => {
-    if (calculatorLoaded) AsyncStorage.setItem('bagdar.calculator', JSON.stringify({ values, currency })).catch(() => {});
-  }, [calculatorLoaded, values, currency]);
+function CalculatorScreen({ t, language, switchScreen }) {
+  const [values, setValues] = useState({ homeIncome: '', homeRent: '', homeOther: '', awayIncome: '', awayRent: '', awayOther: '' });
   function update(key, value) { setValues((previous) => ({ ...previous, [key]: value.replace(/[^0-9]/g, '') })); }
-  function balance(prefix) {
-    const required = ['Income', 'Rent', 'Other', 'Tuition', 'Grant', 'Move'];
-    if (!required.every((suffix) => values[prefix + suffix] !== '')) return null;
-    const monthly = Number(values[prefix + 'Income']) + Number(values[prefix + 'Grant']) - Number(values[prefix + 'Rent']) - Number(values[prefix + 'Other']) - Number(values[prefix + 'Tuition']) / 12;
-    return { monthly, firstYear: monthly * 12 - Number(values[prefix + 'Move']) };
-  }
-  const selectedCareer = CAREER_OPTIONS.find((item) => item.id === careerPlan.career) || CAREER_OPTIONS[0];
-  const homeBalance = balance('home');
-  const awayBalance = balance('away');
-  const currencies = [['KZT', t.currencyKzt], ['USD', t.currencyUsd], ['EUR', t.currencyEur], ['RUB', t.currencyRub], ['TRY', t.currencyTry], ['CNY', t.currencyCny]];
-  const formatAmount = (amount) => `${Math.round(amount).toLocaleString(language === 'kk' ? 'kk-KZ' : 'ru-RU')} ${currency}`;
-  const destination = typeof careerPlan.destination === 'string' ? careerPlan.destination.trim() : '';
-  const awayTitle = destination ? `${t.scenarioStudy}: ${destination}` : t.scenarioStudy;
+  function balance(prefix) { return ['Income', 'Rent', 'Other'].every((suffix) => values[prefix + suffix]) ? Number(values[prefix + 'Income']) - Number(values[prefix + 'Rent']) - Number(values[prefix + 'Other']) : null; }
   return (
     <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-      <TopBar title={t.calculator} onBack={onBack} />
+      <TopBar title={t.calculator} onBack={() => switchScreen('profile')} />
       <View style={styles.noteStrip}><Ionicons name="scale-outline" size={20} color={C.purple} /><Text style={styles.noteText}>{t.calculatorIntro}</Text></View>
-      <SectionTitle title={t.fieldProfession} />
-      <View style={styles.chipWrap}>{CAREER_OPTIONS.map((item) => <Chip key={item.id} title={item[language] || item.ru} selected={selectedCareer.id === item.id} onPress={() => updateCareerPlan({ career: item.id })} />)}</View>
-      <Field label={t.studyDestination} value={careerPlan.destination} onChangeText={(destination) => updateCareerPlan({ destination })} placeholder={t.studyDestinationPlaceholder} />
-      <Text style={styles.fieldLabel}>{t.selectCurrency}</Text>
-      <View style={styles.chipWrap}>{currencies.map(([value, label]) => <Chip key={value} title={label} selected={currency === value} onPress={() => setCurrency(value)} />)}</View>
-      <Text style={[styles.helperText, { marginBottom: 12 }]}>{t.calculatorRequiredNote}</Text>
-      <Scenario title={t.scenarioStay} values={values} update={update} prefix="home" t={t} language={language} />
-      <Scenario title={awayTitle} values={values} update={update} prefix="away" t={t} language={language} />
-      {homeBalance && awayBalance ? (
-        <View style={styles.balanceCard}>
-          <Text style={styles.sectionTitle}>{t.balance}</Text>
-          <View style={styles.balanceRow}><Text style={styles.bodyCopy}>{t.scenarioStay}</Text><Text style={styles.metricValue}>{formatAmount(homeBalance.monthly)}</Text></View>
-          <Text style={styles.helperText}>{t.monthlyBalance}</Text>
-          <View style={styles.balanceRow}><Text style={styles.bodyCopy}>{awayTitle}</Text><Text style={styles.metricValue}>{formatAmount(awayBalance.monthly)}</Text></View>
-          <View style={styles.softDivider} />
-          <Text style={styles.sectionTitle}>{t.firstYearBalance}</Text>
-          <View style={styles.balanceRow}><Text style={styles.bodyCopy}>{t.scenarioStay}</Text><Text style={styles.metricValue}>{formatAmount(homeBalance.firstYear)}</Text></View>
-          <View style={styles.balanceRow}><Text style={styles.bodyCopy}>{awayTitle}</Text><Text style={styles.metricValue}>{formatAmount(awayBalance.firstYear)}</Text></View>
-          <Text style={[styles.bodyCopy, { marginTop: 10 }]}>{homeBalance.firstYear === awayBalance.firstYear ? t.financialTie : `${t.financiallyHigher} ${homeBalance.firstYear > awayBalance.firstYear ? t.scenarioStay : awayTitle}.`}</Text>
-          <Text style={[styles.helperText, { marginTop: 8 }]}>{t.calculatorResultNote}</Text>
-        </View>
-      ) : <Text style={styles.helperText}>{t.showData}</Text>}
+      <Scenario title={language === 'kk' ? 'Өз қалаң' : 'Свой город'} values={values} update={update} prefix="home" t={t} language={language} />
+      <Scenario title={language === 'kk' ? 'Таңдаған қала' : 'Выбранный город'} values={values} update={update} prefix="away" t={t} language={language} />
+      {balance('home') !== null && balance('away') !== null ? (
+        <View style={styles.balanceCard}><Text style={styles.sectionTitle}>{t.balance}</Text><View style={styles.balanceRow}><Text style={styles.bodyCopy}>{language === 'kk' ? 'Өз қалаң' : 'Свой город'}</Text><Text style={styles.metricValue}>{balance('home').toLocaleString(language === 'kk' ? 'kk-KZ' : 'ru-RU')} ₸</Text></View><View style={styles.balanceRow}><Text style={styles.bodyCopy}>{language === 'kk' ? 'Басқа қала' : 'Другой город'}</Text><Text style={styles.metricValue}>{balance('away').toLocaleString(language === 'kk' ? 'kk-KZ' : 'ru-RU')} ₸</Text></View><Text style={styles.helperText}>{language === 'kk' ? 'Бұл тек сен енгізген сандардың есебі. Қай таңдау дұрыс екенін көрсетпейді.' : 'Это только расчёт по введённым тобой значениям. Он не выбирает за тебя.'}</Text></View>
+      ) : null}
     </ScrollView>
   );
 }
@@ -778,17 +591,14 @@ function Scenario({ title, values, update, prefix, t, language }) {
   return (
     <View style={styles.panel}>
       <Text style={styles.sectionTitle}>{title}</Text>
-      <Field label={t.income} value={values[prefix + 'Income']} onChangeText={(value) => update(prefix + 'Income', value)} placeholder={language === 'kk' ? 'айына' : 'в месяц'} keyboardType="number-pad" />
-      <Field label={t.rent} value={values[prefix + 'Rent']} onChangeText={(value) => update(prefix + 'Rent', value)} placeholder={language === 'kk' ? 'айына' : 'в месяц'} keyboardType="number-pad" />
-      <Field label={t.other} value={values[prefix + 'Other']} onChangeText={(value) => update(prefix + 'Other', value)} placeholder={language === 'kk' ? 'айына' : 'в месяц'} keyboardType="number-pad" />
-      <Field label={t.tuitionYear} value={values[prefix + 'Tuition']} onChangeText={(value) => update(prefix + 'Tuition', value)} placeholder={language === 'kk' ? 'жылына' : 'за год'} keyboardType="number-pad" />
-      <Field label={t.grantMonthly} value={values[prefix + 'Grant']} onChangeText={(value) => update(prefix + 'Grant', value)} placeholder={language === 'kk' ? 'айына' : 'в месяц'} keyboardType="number-pad" />
-      <Field label={t.movingCosts} value={values[prefix + 'Move']} onChangeText={(value) => update(prefix + 'Move', value)} placeholder={language === 'kk' ? 'бір рет' : 'один раз'} keyboardType="number-pad" />
+      <Field label={t.income} value={values[prefix + 'Income']} onChangeText={(value) => update(prefix + 'Income', value)} placeholder={language === 'kk' ? '₸ / ай' : '₸ / месяц'} keyboardType="number-pad" />
+      <Field label={t.rent} value={values[prefix + 'Rent']} onChangeText={(value) => update(prefix + 'Rent', value)} placeholder={language === 'kk' ? '₸ / ай' : '₸ / месяц'} keyboardType="number-pad" />
+      <Field label={t.other} value={values[prefix + 'Other']} onChangeText={(value) => update(prefix + 'Other', value)} placeholder={language === 'kk' ? '₸ / ай' : '₸ / месяц'} keyboardType="number-pad" />
     </View>
   );
 }
 
-function DetailScreen({ t, language, item, onBack, onRoute, onBook, onRemind, saved, onSave }) {
+function DetailScreen({ t, language, item, onBack, onRoute, onBook, saved, onSave }) {
   return (
     <ScrollView contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
       <TopBar title={t.open} onBack={onBack} right={<Pressable onPress={onSave} accessibilityRole="button" accessibilityLabel={t.saved}><Ionicons name={saved ? 'bookmark' : 'bookmark-outline'} size={22} color={C.purple} /></Pressable>} />
@@ -816,7 +626,6 @@ function DetailScreen({ t, language, item, onBack, onRoute, onBook, onRemind, sa
         <Text style={styles.sectionTitle}>{t.locations}</Text>
         <View style={styles.locationLine}><Ionicons name="location-outline" color={C.purple} size={20} /><Text style={[styles.bodyCopy, { flex: 1, marginLeft: 8 }]}>{item.address[language] || item.address.ru}</Text></View>
         <Action title={t.route} icon="navigate-outline" secondary onPress={onRoute} style={{ marginTop: 13 }} />
-        <Action title={t.remindMe} icon="notifications-outline" secondary onPress={onRemind} style={{ marginTop: 9 }} />
       </View>
       <Action title={t.book} icon="calendar-outline" onPress={onBook} />
       <Text style={[styles.helperText, { textAlign: 'center', marginTop: 10 }]}>{t.localBooking}</Text>
@@ -886,9 +695,9 @@ function EmployerScreen({ t, language, opportunities, setOpportunities, account,
       format: post.format,
       hours,
       date: '2027-02-03T11:00:00',
-      address: { ru: `${DEMO_CITY.name} · демо-адрес`, kk: `${DEMO_CITY.nameKk} · демо мекенжай` },
+      address: { ru: `${DEMO_CITY.name} · демо-адрес`, kk: `${DEMO_CITY.name} · демо мекенжай` },
       area: { ru: 'Центр · демо-точка', kk: 'Орталық · демо нүкте' },
-      coordinates: DEMO_CITY.coordinates, age: '14–17', languages: [language], tags: ['it', 'design'],
+      coordinates: [50.054, 72.964], age: '14–17', languages: [language], tags: ['it', 'design'],
       description: { ru: post.description.trim(), kk: post.description.trim() },
       safety: { ru: 'Демо-условия. Перед настоящей публикацией требуется подтверждение организации и проверка безопасности.', kk: 'Демо шарттары. Нақты жариялау үшін ұйым мен қауіпсіздік талаптарын тексеру керек.' },
       isDemo: true,
